@@ -3,6 +3,7 @@
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from joblib import dump
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import accuracy_score, f1_score
@@ -11,13 +12,16 @@ from sklearn.preprocessing import OneHotEncoder
 from sklearn.tree import DecisionTreeClassifier, export_text, plot_tree
 import matplotlib.pyplot as plt
 
+# Thư mục và siêu tham số dùng xuyên suốt script
 BASE_DIR = Path(__file__).resolve().parent
 DATA_FP = BASE_DIR / "daily_all.csv"
+SHALLOW_TREE_FP = BASE_DIR / "shallow_tree.joblib"
 TARGET_COL = "stress_level"
 TRAIN_ROWS = 700_000
 BEST_MAX_DEPTH = 8
 BEST_MIN_SAMPLES_LEAF = 500
 
+# Danh sách cột đặc trưng được chọn sau quá trình EDA
 FEATURE_COLS = [
     "workday","profession","work_mode","chronotype",
     "age","sex","height_cm","mental_health_history","exercise_habit","caffeine_sensitivity",
@@ -38,6 +42,7 @@ FEATURE_COLS = [
 ]
 
 def load_dataset():
+    """Đọc dữ liệu gốc, tạo nhãn stress dạng 3 mức và trả về X, y."""
     usecols = [TARGET_COL] + FEATURE_COLS
     df = pd.read_csv(DATA_FP, usecols=usecols, low_memory=False)
     stress_raw = pd.to_numeric(df[TARGET_COL], errors="coerce")
@@ -57,6 +62,7 @@ def load_dataset():
     return X, y
 
 def build_pipeline(numeric_cols, categorical_cols, *, max_depth, min_samples_leaf):
+    # Xử lý thiếu cho cột số và cột phân loại
     numeric_transformer = Pipeline(
         steps=[("imputer", SimpleImputer(strategy="median"))]
     )
@@ -72,6 +78,7 @@ def build_pipeline(numeric_cols, categorical_cols, *, max_depth, min_samples_lea
             ("cat", categorical_transformer, categorical_cols),
         ]
     )
+    # Cây quyết định chính (ID3 với entropy)
     clf = DecisionTreeClassifier(
         max_depth=max_depth,
         min_samples_leaf=min_samples_leaf,
@@ -81,6 +88,7 @@ def build_pipeline(numeric_cols, categorical_cols, *, max_depth, min_samples_lea
     return Pipeline([("preprocess", preprocessor), ("clf", clf)])
 
 def main():
+    """Huấn luyện mô hình, đánh giá và trực quan hóa cây nông."""
     X, y = load_dataset()
     numeric_cols = X.select_dtypes(include=[np.number]).columns.tolist()
     categorical_cols = [c for c in FEATURE_COLS if c not in numeric_cols]
@@ -91,6 +99,7 @@ def main():
     X_test = X.iloc[train_rows:].reset_index(drop=True)
     y_test = y.iloc[train_rows:].reset_index(drop=True)
 
+    # Huấn luyện pipeline đầy đủ
     model = build_pipeline(
         numeric_cols,
         categorical_cols,
@@ -112,10 +121,12 @@ def main():
     else:
         feat_names = list(numeric_cols)
 
+    # Thống kê độ quan trọng của đặc trưng
     importances = pd.Series(clf.feature_importances_, index=feat_names).sort_values(ascending=False)
     print("\nTop 30 feature quan trọng nhất:")
     print(importances.head(30))
 
+    # Huấn luyện cây nông để dễ vẽ và giải thích
     shallow_clf = DecisionTreeClassifier(
         max_depth=4,
         min_samples_leaf=BEST_MIN_SAMPLES_LEAF,
@@ -144,6 +155,15 @@ def main():
     plt.savefig(tree_png_path, dpi=200)
     plt.close()
     print(f"Đã lưu hình cây quyết định tại {tree_png_path}")
+
+    save_shallow_tree(shallow_clf, feat_names)
+
+
+def save_shallow_tree(shallow_clf, feat_names):
+    """Lưu cây quyết định nông và danh sách đặc trưng để dự đoán sau này."""
+    artifact = {"model": shallow_clf, "feature_names": feat_names}
+    dump(artifact, SHALLOW_TREE_FP)
+    print(f"Đã lưu shallow tree để dự đoán tại {SHALLOW_TREE_FP}")
 
 
 if __name__ == "__main__":
